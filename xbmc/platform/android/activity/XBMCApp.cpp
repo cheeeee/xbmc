@@ -1499,18 +1499,23 @@ void CXBMCApp::onAudioFocusChange(int focusChange)
 
 void CXBMCApp::InitFrameCallback(CVideoSyncAndroid* syncImpl)
 {
+  std::unique_lock lock(m_syncImplMutex);
   m_syncImpl = syncImpl;
 }
 
 void CXBMCApp::DeinitFrameCallback()
 {
+  std::unique_lock lock(m_syncImplMutex);
   m_syncImpl = nullptr;
 }
 
 void CXBMCApp::doFrame(int64_t frameTimeNanos)
 {
-  if (m_syncImpl)
-    m_syncImpl->FrameCallback(frameTimeNanos);
+  {
+    std::unique_lock lock(m_syncImplMutex);
+    if (m_syncImpl)
+      m_syncImpl->FrameCallback(frameTimeNanos);
+  }
 
   // Calculate the time, when next surface buffer should be rendered
   m_frameTimeNanos = frameTimeNanos;

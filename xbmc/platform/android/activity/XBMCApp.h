@@ -259,6 +259,7 @@ private:
   std::shared_ptr<CNativeWindow> m_window;
 
   CVideoSyncAndroid* m_syncImpl{nullptr};
+  CCriticalSection m_syncImplMutex;
   CEvent m_vsyncEvent;
   CEvent m_displayChangeEvent;
 
