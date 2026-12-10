@@ -1,0 +1,88 @@
+name: Build Kodi Xbox UWP (x64)
+
+on:
+  push:
+    branches:
+      - xbox-uwp-ci-test
+  workflow_dispatch:
+
+jobs:
+  build-uwp-x64:
+    runs-on: windows-2022
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check environment and ensure VS UWP C++ tools
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          Write-Host "VS Path: $vsPath"
+          $uwpCheck = & $vswhere -latest -requires Microsoft.VisualStudio.ComponentGroup.UWP.VC -property installationPath
+          if (-not $uwpCheck) {
+            Write-Host "Installing UWP C++ tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $p = Start-Process -FilePath $installer -ArgumentList @(
+              "modify", "--quiet", "--norestart", "--nocache",
+              "--installPath", "`"$vsPath`"",
+              "--add", "Microsoft.VisualStudio.Workload.Universal",
+              "--add", "Microsoft.VisualStudio.ComponentGroup.UWP.VC"
+            ) -Wait -PassThru
+            Write-Host "vs_installer exit code: $($p.ExitCode)"
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { exit $p.ExitCode }
+          } else {
+            Write-Host "UWP C++ tools already installed."
+          }
+
+      - name: Cache BuildDependencies downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            project/BuildDependencies/downloads
+            project/BuildDependencies/downloads2
+          key: win10-x64-deps-${{ hashFiles('project/BuildDependencies/scripts/0_package.target-win10-x64.list', 'tools/buildsteps/windows/download-msys2.bat') }}
+          restore-keys: |
+            win10-x64-deps-
+
+      - name: Download Windows UWP dependencies
+        shell: cmd
+        run: |
+          cd tools\buildsteps\windows\x64-uwp
+          call download-dependencies.bat || call download-dependencies.bat
+
+      - name: Download and set up MSYS2
+        shell: cmd
+        run: |
+          cd tools\buildsteps\windows\x64-uwp
+          call download-msys2.bat sh
+
+      - name: Build Kodi UWP x64 Release (.msix)
+        shell: cmd
+        env:
+          BUILDDIR: C:\kb
+          buildconfig: Release
+        run: |
+          cd tools\buildsteps\windows\x64-uwp
+          call BuildSetup.bat nobinaryaddons noprompt clean sh
+
+      - name: List built UWP packages
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse project\UWPBuildSetup -ErrorAction SilentlyContinue | Format-Table FullName, Length -AutoSize
+
+      - name: Upload Xbox UWP MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kodi-xbox-uwp-x64-${{ github.sha }}
+          path: |
+            project/UWPBuildSetup/*.msix
+            project/UWPBuildSetup/*.cer
+            project/UWPBuildSetup/*.appxsym
+          if-no-files-found: error
+          retention-days: 14
