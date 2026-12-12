@@ -619,6 +619,8 @@ void CDVDSubtitlesLibass::ApplyStyle(const std::shared_ptr<struct style>& subSty
   if (m_subtitleType == NATIVE)
   {
     ConfigureAssOverride(subStyle, style);
+    free(defaultStyle.Name);
+    free(defaultStyle.FontName);
     m_currentDefaultStyleId = m_track->default_style;
   }
 }
@@ -816,20 +818,20 @@ int CDVDSubtitlesLibass::DeleteEvents(int nEvents, int threshold)
 
   if (m_track->n_events == 0)
     return ASS_NO_ID;
-  if (m_track->n_events < (threshold - nEvents))
+  if (nEvents <= 0 || m_track->n_events < (threshold - nEvents))
     return m_track->n_events - 1;
 
   // Currently LibAss do not have delete event method we have to free the events
   // and reassign all events starting with the first empty position
-  int n = 0;
-  for (; n < nEvents; n++)
+  nEvents = std::min(nEvents, m_track->n_events);
+  const int remaining = m_track->n_events - nEvents;
+  for (int index = nEvents - 1; index >= 0; --index)
   {
-    ass_free_event(m_track, n);
-    m_track->n_events--;
+    ass_free_event(m_track, index);
+    m_track->n_events = index;
   }
-  for (int i = 0; n > 0 && i < threshold; i++)
-  {
-    m_track->events[i] = m_track->events[i + n];
-  }
+  for (int index = 0; index < remaining; ++index)
+    m_track->events[index] = m_track->events[index + nEvents];
+  m_track->n_events = remaining;
   return m_track->n_events - 1;
 }
