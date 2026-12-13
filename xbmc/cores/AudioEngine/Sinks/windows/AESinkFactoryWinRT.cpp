@@ -74,19 +74,22 @@ std::vector<RendererDetail> CAESinkFactoryWin::GetRendererDetailsWinRT()
       if (!propObj)
         goto failed;
 
+      // Out-of-range form factors fall back to the last ("Unknown") entry
       const uint32_t indexFF{propObj.as<winrt::IPropertyValue>().GetUInt32()};
-      details.strWinDevType = winEndpoints[indexFF].winEndpointType;
-      details.eDeviceType = winEndpoints[indexFF].aeDeviceType;
+      const size_t idxFF{std::min<size_t>(indexFF, std::size(winEndpoints) - 1)};
+      details.strWinDevType = winEndpoints[idxFF].winEndpointType;
+      details.eDeviceType = winEndpoints[idxFF].aeDeviceType;
 
       DWORD ulChannelMask = 0;
       unsigned int nChannels = 0;
 
       propObj = devInfo.Properties().Lookup(PKEY_AudioEngine_DeviceFormat);
+      winrt::com_array<uint8_t> com_arr;
       if (propObj)
-      {
-        winrt::com_array<uint8_t> com_arr;
         propObj.as<winrt::IPropertyValue>().GetUInt8Array(com_arr);
 
+      if (com_arr.size() >= sizeof(WAVEFORMATEXTENSIBLE))
+      {
         WAVEFORMATEXTENSIBLE* smpwfxex = (WAVEFORMATEXTENSIBLE*)com_arr.data();
         nChannels = std::max(std::min(smpwfxex->Format.nChannels, (WORD)8), (WORD)2);
         ulChannelMask = smpwfxex->dwChannelMask;

@@ -44,7 +44,7 @@ DEFINE_PROPERTYKEY(PKEY_Device_EnumeratorName, 0xa45c254e, 0xdf1c, 0x4efd, 0x80,
 #define EXIT_ON_FAILURE(hr, reason) \
   if (FAILED(hr)) \
   { \
-    CLog::LogF(LOGERROR, reason " - error {}", hr, CWIN32Util::FormatHRESULT(hr)); \
+    CLog::LogF(LOGERROR, reason " - error {}", CWIN32Util::FormatHRESULT(hr)); \
     goto failed; \
   }
 
@@ -365,7 +365,7 @@ void CAESinkWASAPI::EnumerateDevicesEx(AEDeviceInfoList &deviceInfoList, bool fo
     if (FAILED(hr))
     {
       CLog::LogF(LOGERROR, "Retrieval of WASAPI endpoint failed.");
-      goto failed;
+      continue;
     }
 
     ComPtr<IAudioClient> pClient = nullptr;
@@ -623,13 +623,6 @@ void CAESinkWASAPI::EnumerateDevicesEx(AEDeviceInfoList &deviceInfoList, bool fo
 
     SafeRelease(&pDevice);
   }
-  return;
-
-failed:
-
-  if (FAILED(hr))
-    CLog::LogF(LOGERROR, "Failed to enumerate WASAPI endpoint devices ({}).",
-               CWIN32Util::FormatHRESULT(hr));
 }
 
 //Private utility functions////////////////////////////////////////////////////
@@ -846,19 +839,24 @@ initialize:
   format.m_sampleRate    = wfxex.Format.nSamplesPerSec; //PCM: Sample rate.  RAW: Link speed
   format.m_frameSize     = (wfxex.Format.wBitsPerSample >> 3) * wfxex.Format.nChannels;
 
-  ComPtr<IAudioClient2> audioClient2;
-  if (SUCCEEDED(m_pAudioClient.As(&audioClient2)))
+  // Must be reapplied to every IAudioClient created for this stream
+  auto setClientProperties = [this]()
   {
-    AudioClientProperties props = {};
-    props.cbSize = sizeof(props);
-    // ForegroundOnlyMedia/BackgroundCapableMedia replaced in Windows 10 by Movie/Media
-    props.eCategory = CSysInfo::IsWindowsVersionAtLeast(CSysInfo::WindowsVersionWin10)
-                          ? AudioCategory_Media
-                          : AudioCategory_ForegroundOnlyMedia;
+    ComPtr<IAudioClient2> audioClient2;
+    if (SUCCEEDED(m_pAudioClient.As(&audioClient2)))
+    {
+      AudioClientProperties props = {};
+      props.cbSize = sizeof(props);
+      // ForegroundOnlyMedia/BackgroundCapableMedia replaced in Windows 10 by Movie/Media
+      props.eCategory = CSysInfo::IsWindowsVersionAtLeast(CSysInfo::WindowsVersionWin10)
+                            ? AudioCategory_Media
+                            : AudioCategory_ForegroundOnlyMedia;
 
-    if (FAILED(hr = audioClient2->SetClientProperties(&props)))
-      CLog::LogF(LOGERROR, "unable to set audio category, {}", CWIN32Util::FormatHRESULT(hr));
-  }
+      if (HRESULT hr = audioClient2->SetClientProperties(&props); FAILED(hr))
+        CLog::LogF(LOGERROR, "unable to set audio category, {}", CWIN32Util::FormatHRESULT(hr));
+    }
+  };
+  setClientProperties();
 
   const bool isPassthrough = (format.m_dataFormat == AE_FMT_RAW);
   const auto targetPeriod = isPassthrough ? minPassthroughPeriod : minPcmPeriod;
@@ -888,8 +886,9 @@ initialize:
   if (isPassthrough)
     format.m_dataFormat = AE_FMT_S16NE;
 
-  auto AudioClientInitialize = [this](REFERENCE_TIME periodHns, WAVEFORMATEX* format,
-                                      bool needNewClient) -> HRESULT
+  auto AudioClientInitialize = [this, &setClientProperties](REFERENCE_TIME periodHns,
+                                                            WAVEFORMATEX* format,
+                                                            bool needNewClient) -> HRESULT
   {
     if (needNewClient && m_pAudioClient != nullptr)
     {
@@ -898,6 +897,7 @@ initialize:
         CLog::LogF(LOGERROR, "Device Activation Failed : {}", CWIN32Util::FormatHRESULT(hr));
         return hr;
       }
+      setClientProperties();
     }
 
     const AUDCLNT_SHAREMODE mode = AUDCLNT_SHAREMODE_EXCLUSIVE;
