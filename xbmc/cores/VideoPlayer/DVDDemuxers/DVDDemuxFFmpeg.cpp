@@ -374,7 +374,7 @@ bool CDVDDemuxFFmpeg::Open(const std::shared_ptr<CDVDInputStream>& pInput, bool 
       avformat_close_input(&m_pFormatContext);
       m_pFormatContext = avformat_alloc_context();
       m_pFormatContext->interrupt_callback = int_cb;
-      AVDictionary* options = GetFFMpegOptionsFromInput();
+      options = GetFFMpegOptionsFromInput();
       av_dict_set_int(&options, "load_all_variants", 0, AV_OPT_SEARCH_CHILDREN);
       if (avformat_open_input(&m_pFormatContext, strFile.c_str(), iformat, &options) < 0)
       {
@@ -1280,7 +1280,11 @@ DemuxPacket* CDVDDemuxFFmpeg::ReadInternal(bool keep)
                                               stream->time_base.den);
           pPacket->m_keyFrame = (m_pkt.pkt.flags & AV_PKT_FLAG_KEY) != 0;
 
-          CDVDDemuxUtils::StoreSideData(pPacket, &m_pkt.pkt);
+          if (!keep)
+          {
+            pPacket->pSideData = std::exchange(m_pkt.pkt.side_data, nullptr);
+            pPacket->iSideDataElems = std::exchange(m_pkt.pkt.side_data_elems, 0);
+          }
 
           CDVDInputStream::IDisplayTime* inputStream = m_pInput->GetIDisplayTime();
           if (inputStream)
@@ -1344,12 +1348,10 @@ DemuxPacket* CDVDDemuxFFmpeg::ReadInternal(bool keep)
     // we already check for a valid m_streams[pPacket->iStreamId] above
     else if (stream->type == StreamType::AUDIO)
     {
-      CDemuxStreamAudioFFmpeg* audiostream = dynamic_cast<CDemuxStreamAudioFFmpeg*>(stream);
-      int codecparChannels =
-          m_pFormatContext->streams[pPacket->iStreamId]->codecpar->ch_layout.nb_channels;
-      if (audiostream && (audiostream->iChannels != codecparChannels ||
-                          audiostream->iSampleRate !=
-                              m_pFormatContext->streams[pPacket->iStreamId]->codecpar->sample_rate))
+      const auto* audiostream = static_cast<CDemuxStreamAudio*>(stream);
+      const auto* codecpar = m_pFormatContext->streams[pPacket->iStreamId]->codecpar;
+      if (audiostream->iChannels != codecpar->ch_layout.nb_channels ||
+          audiostream->iSampleRate != codecpar->sample_rate)
       {
         // content has changed
         stream = AddStream(pPacket->iStreamId);
@@ -1613,9 +1615,8 @@ int CDVDDemuxFFmpeg::GetStreamLength()
  */
 CDemuxStream* CDVDDemuxFFmpeg::GetStream(int iStreamId) const
 {
-  auto it = m_streams.find(iStreamId);
-  if (it != m_streams.end())
-    return it->second;
+  if (iStreamId >= 0 && static_cast<size_t>(iStreamId) < m_streams.size())
+    return m_streams[iStreamId];
 
   return nullptr;
 }
@@ -1624,16 +1625,19 @@ std::vector<CDemuxStream*> CDVDDemuxFFmpeg::GetStreams() const
 {
   std::vector<CDemuxStream*> streams;
 
-  streams.reserve(m_streams.size());
-  for (auto& iter : m_streams)
-    streams.push_back(iter.second);
+  streams.reserve(m_nrOfStreams);
+  for (auto* stream : m_streams)
+  {
+    if (stream)
+      streams.push_back(stream);
+  }
 
   return streams;
 }
 
 int CDVDDemuxFFmpeg::GetNrOfStreams() const
 {
-  return static_cast<int>(m_streams.size());
+  return m_nrOfStreams;
 }
 
 int CDVDDemuxFFmpeg::GetPrograms(std::vector<ProgramInfo>& programs)
@@ -1714,8 +1718,11 @@ void CDVDDemuxFFmpeg::CreateStreams(unsigned int program)
 {
   // changes must keep increasing across rebuilds; consumers detect a rebuild by comparing values
   std::map<int, int> prevChanges;
-  for (const auto& [streamIdx, stream] : m_streams)
-    prevChanges[streamIdx] = stream->changes;
+  for (size_t index = 0; index < m_streams.size(); ++index)
+  {
+    if (const auto* stream = m_streams[index])
+      prevChanges[static_cast<int>(index)] = stream->changes;
+  }
 
   // only carries on the rebuild path; on Open() m_streams is empty and there is nothing to carry
   const auto addStreamKeepingChanges = [this, &prevChanges](int streamIdx)
@@ -1730,7 +1737,7 @@ void CDVDDemuxFFmpeg::CreateStreams(unsigned int program)
 
   DisposeStreams();
 
-  // add the ffmpeg streams to our own stream map
+  // add the ffmpeg streams to our own stream vector
   if (m_pFormatContext->nb_programs)
   {
     // check if desired program is available
@@ -1919,10 +1926,10 @@ void CDVDDemuxFFmpeg::ClearProbedStreamParameters()
 
 void CDVDDemuxFFmpeg::DisposeStreams()
 {
-  std::map<int, CDemuxStream*>::iterator it;
-  for(it = m_streams.begin(); it != m_streams.end(); ++it)
-    delete it->second;
+  for (auto* stream : m_streams)
+    delete stream;
   m_streams.clear();
+  m_nrOfStreams = 0;
   m_parsers.clear();
 }
 
@@ -2320,13 +2327,13 @@ CDemuxStream* CDVDDemuxFFmpeg::AddStream(int streamIdx)
       }
       stream->dvdNavId = pStream->id;
 
-      auto it = std::find_if(m_streams.begin(), m_streams.end(),
-        [&stream](const std::pair<int, CDemuxStream*>& v)
-        {return (v.second->dvdNavId == stream->dvdNavId) && (v.second->type == stream->type); });
+      auto it = std::find_if(
+          m_streams.begin(), m_streams.end(), [stream](const CDemuxStream* other)
+          { return other && other->dvdNavId == stream->dvdNavId && other->type == stream->type; });
 
       if (it != m_streams.end())
       {
-        if (stream->codec == AV_CODEC_ID_AC3 && it->second->codec == AV_CODEC_ID_TRUEHD)
+        if (stream->codec == AV_CODEC_ID_AC3 && (*it)->codec == AV_CODEC_ID_TRUEHD)
           CLog::Log(LOGDEBUG, "CDVDDemuxFFmpeg::AddStream - discarding duplicated bluray stream (truehd ac3 core)");
         else
           CLog::Log(LOGDEBUG, "CDVDDemuxFFmpeg::AddStream - discarding duplicate bluray stream {}",
@@ -2391,21 +2398,24 @@ CDemuxStream* CDVDDemuxFFmpeg::AddStream(int streamIdx)
  */
 void CDVDDemuxFFmpeg::AddStream(int streamIdx, CDemuxStream* stream)
 {
-  std::pair<std::map<int, CDemuxStream*>::iterator, bool> res;
+  const auto index = static_cast<size_t>(streamIdx);
+  if (index >= m_streams.size())
+    m_streams.resize(index + 1);
 
-  res = m_streams.insert(std::make_pair(streamIdx, stream));
-  if (res.second)
+  auto*& current = m_streams[index];
+  if (!current)
   {
     /* was new stream */
     stream->uniqueId = streamIdx;
+    ++m_nrOfStreams;
   }
   else
   {
     // changes must keep increasing across replacements; consumers detect them by comparing values
-    stream->changes = res.first->second->changes + 1;
-    delete res.first->second;
-    res.first->second = stream;
+    stream->changes = current->changes + 1;
+    delete current;
   }
+  current = stream;
   CLog::Log(LOGDEBUG, "CDVDDemuxFFmpeg::AddStream ID: {}", streamIdx);
 }
 
@@ -2553,10 +2563,10 @@ bool CDVDDemuxFFmpeg::IsProgramChange()
     return true;
   }
 
-  if (m_pFormatContext->programs[m_program]->nb_stream_indexes != m_streamsInProgram)
+  if (m_program >= m_pFormatContext->nb_programs)
     return true;
 
-  if (m_program >= m_pFormatContext->nb_programs)
+  if (m_pFormatContext->programs[m_program]->nb_stream_indexes != m_streamsInProgram)
     return true;
 
   for (unsigned int i = 0; i < m_pFormatContext->programs[m_program]->nb_stream_indexes; i++)
@@ -2569,11 +2579,12 @@ bool CDVDDemuxFFmpeg::IsProgramChange()
       return true;
     if (m_pFormatContext->streams[idx]->codecpar->codec_id != stream->codec)
       return true;
-    if (m_pFormatContext->streams[idx]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+    if (stream->type == StreamType::AUDIO &&
+        m_pFormatContext->streams[idx]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
     {
-      CDemuxStreamAudioFFmpeg* audiostream = dynamic_cast<CDemuxStreamAudioFFmpeg*>(stream);
+      const auto* audiostream = static_cast<CDemuxStreamAudio*>(stream);
       int codecparChannels = m_pFormatContext->streams[idx]->codecpar->ch_layout.nb_channels;
-      if (audiostream && codecparChannels != audiostream->iChannels)
+      if (codecparChannels != audiostream->iChannels)
       {
         return true;
       }
@@ -2683,14 +2694,16 @@ void CDVDDemuxFFmpeg::ParsePacket(AVPacket* pkt)
 {
   AVStream* st = m_pFormatContext->streams[pkt->stream_index];
 
-  if (st && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
+  if (st && st->codecpar && st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
+      !st->codecpar->extradata)
   {
-    auto parser = m_parsers.find(st->index);
-    if (parser == m_parsers.end())
-    {
-      m_parsers.insert(std::make_pair(st->index, std::make_unique<CDemuxParserFFmpeg>()));
-      parser = m_parsers.find(st->index);
+    if (!GetStream(st->index))
+      return;
 
+    auto [parser, inserted] = m_parsers.try_emplace(st->index);
+    if (inserted)
+    {
+      parser->second = std::make_unique<CDemuxParserFFmpeg>();
       parser->second->m_parserCtx = av_parser_init(st->codecpar->codec_id);
 
       const AVCodec* codec = avcodec_find_decoder(st->codecpar->codec_id);
@@ -2703,12 +2716,8 @@ void CDVDDemuxFFmpeg::ParsePacket(AVPacket* pkt)
       parser->second->m_codecCtx = avcodec_alloc_context3(codec);
     }
 
-    CDemuxStream* stream = GetStream(st->index);
-    if (!stream)
-      return;
-
     if (parser->second->m_parserCtx && parser->second->m_parserCtx->parser &&
-        parser->second->m_codecCtx && !st->codecpar->extradata)
+        parser->second->m_codecCtx)
     {
       FFmpegExtraData retExtraData = GetPacketExtradata(pkt, st->codecpar);
       if (retExtraData)
