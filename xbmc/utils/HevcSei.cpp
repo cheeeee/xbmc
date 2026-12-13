@@ -14,14 +14,26 @@
 
 void HevcAddStartCodeEmulationPrevention3Byte(std::vector<uint8_t>& buf)
 {
-  size_t i = 0;
-
-  while (i < buf.size())
+  size_t preventionBytes = 0;
+  for (size_t pos = 3; pos < buf.size(); ++pos)
   {
-    if (i > 2 && buf[i - 2] == 0 && buf[i - 1] == 0 && buf[i] <= 3)
-      buf.insert(buf.begin() + i, 3);
+    if (buf[pos - 2] == 0 && buf[pos - 1] == 0 && buf[pos] <= 3)
+    {
+      ++preventionBytes;
+      ++pos;
+    }
+  }
+  if (preventionBytes == 0)
+    return;
 
-    i += 1;
+  buf.insert(buf.begin(), preventionBytes, 0);
+  size_t written = 0;
+  for (size_t read = preventionBytes; read < buf.size(); ++read)
+  {
+    const uint8_t byte = buf[read];
+    if (written > 2 && buf[written - 2] == 0 && buf[written - 1] == 0 && byte <= 3)
+      buf[written++] = 3;
+    buf[written++] = byte;
   }
 }
 
@@ -29,6 +41,7 @@ void HevcClearStartCodeEmulationPrevention3Byte(const uint8_t* buf,
                                                 const size_t len,
                                                 std::vector<uint8_t>& out)
 {
+  out.clear();
   size_t i = 0;
 
   if (len > 2)
@@ -87,9 +100,9 @@ int CHevcSei::ParseSeiMessage(CBitReader& br, std::vector<CHevcSei>& messages)
   return 0;
 }
 
-std::vector<CHevcSei> CHevcSei::ParseSeiRbspInternal(const uint8_t* buf, const size_t len)
+void CHevcSei::ParseSeiRbspInternal(const uint8_t* buf, size_t len, std::vector<CHevcSei>& messages)
 {
-  std::vector<CHevcSei> messages;
+  messages.clear();
 
   if (len > 4)
   {
@@ -108,13 +121,13 @@ std::vector<CHevcSei> CHevcSei::ParseSeiRbspInternal(const uint8_t* buf, const s
         break;
     }
   }
-
-  return messages;
 }
 
 std::vector<CHevcSei> CHevcSei::ParseSeiRbsp(const uint8_t* buf, const size_t len)
 {
-  return ParseSeiRbspInternal(buf, len);
+  std::vector<CHevcSei> messages;
+  ParseSeiRbspInternal(buf, len, messages);
+  return messages;
 }
 
 std::vector<CHevcSei> CHevcSei::ParseSeiRbspUnclearedEmulation(const uint8_t* inData,
@@ -157,16 +170,24 @@ std::optional<const CHevcSei*> CHevcSei::FindHdr10PlusSeiMessage(
 std::pair<bool, std::vector<uint8_t>> CHevcSei::RemoveHdr10PlusFromSeiNalu(const uint8_t* inData,
                                                                            const size_t inDataLen)
 {
-  bool containsHdr10Plus{false};
-
   std::vector<uint8_t> buf;
-  std::vector<CHevcSei> messages = CHevcSei::ParseSeiRbspUnclearedEmulation(inData, inDataLen, buf);
+  std::vector<CHevcSei> messages;
+  const bool containsHdr10Plus = RemoveHdr10PlusFromSeiNalu(inData, inDataLen, buf, messages);
+  return {containsHdr10Plus, std::move(buf)};
+}
+
+bool CHevcSei::RemoveHdr10PlusFromSeiNalu(const uint8_t* inData,
+                                          size_t inDataLen,
+                                          std::vector<uint8_t>& buf,
+                                          std::vector<CHevcSei>& messages)
+{
+  HevcClearStartCodeEmulationPrevention3Byte(inData, inDataLen, buf);
+  ParseSeiRbspInternal(buf.data(), buf.size(), messages);
 
   if (auto res = CHevcSei::FindHdr10PlusSeiMessage(buf, messages))
   {
     auto msg = *res;
 
-    containsHdr10Plus = true;
     if (messages.size() > 1)
     {
       // Multiple SEI messages in NALU, remove only the HDR10+ one
@@ -179,12 +200,10 @@ std::pair<bool, std::vector<uint8_t>> CHevcSei::RemoveHdr10PlusFromSeiNalu(const
       // Single SEI message in NALU
       buf.clear();
     }
-  }
-  else
-  {
-    // No HDR10+
-    buf.clear();
+    return true;
   }
 
-  return {containsHdr10Plus, std::move(buf)};
+  // No HDR10+
+  buf.clear();
+  return false;
 }
