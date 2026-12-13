@@ -145,6 +145,8 @@ bool CRenderSystemDX::DestroyRenderSystem()
   m_depthStencilStateRO = nullptr;
   m_depthStencilStateRW = nullptr;
 
+  m_bRenderCreated = false;
+
   return true;
 }
 

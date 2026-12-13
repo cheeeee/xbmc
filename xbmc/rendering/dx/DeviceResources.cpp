@@ -181,6 +181,8 @@ void DX::DeviceResources::GetDisplayMode(DXGI_MODE_DESC* mode) const
   m_swapChain->GetDesc(&scDesc);
 
   GetOutput(pOutput.GetAddressOf());
+  if (!pOutput)
+    return;
   pOutput->GetDesc(&outDesc);
 
   // desktop coords depend on DPI
@@ -820,6 +822,8 @@ void DX::DeviceResources::Register(ID3DResource* resource)
 void DX::DeviceResources::Unregister(ID3DResource* resource)
 {
   critical_section::scoped_lock lock(m_resourceSection);
+  // Keep registration order: OnCreateDevice() callbacks must run in the order resources were
+  // registered (e.g. an effect before the shader that builds its input layout from it).
   std::vector<ID3DResource*>::iterator i = find(m_resources.begin(), m_resources.end(), resource);
   if (i != m_resources.end())
     m_resources.erase(i);
@@ -880,19 +884,21 @@ void DX::DeviceResources::ValidateDevice()
   // was created or if the device has been removed.
 
   // First, get the information for the default adapter from when the device was created.
+  if (!m_d3dDevice)
+    return;
+
   ComPtr<IDXGIDevice1> dxgiDevice;
-  m_d3dDevice.As(&dxgiDevice);
-
   ComPtr<IDXGIAdapter> deviceAdapter;
-  dxgiDevice->GetAdapter(&deviceAdapter);
-
   ComPtr<IDXGIFactory2> dxgiFactory;
-  deviceAdapter->GetParent(IID_PPV_ARGS(&dxgiFactory));
+  if (FAILED(m_d3dDevice.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&deviceAdapter)) ||
+      FAILED(deviceAdapter->GetParent(IID_PPV_ARGS(&dxgiFactory))))
+    return;
 
   DXGI_ADAPTER_DESC1 previousDesc;
   {
     ComPtr<IDXGIAdapter1> previousDefaultAdapter;
-    dxgiFactory->EnumAdapters1(0, &previousDefaultAdapter);
+    if (FAILED(dxgiFactory->EnumAdapters1(0, &previousDefaultAdapter)))
+      return;
 
     previousDefaultAdapter->GetDesc1(&previousDesc);
   }
@@ -901,10 +907,12 @@ void DX::DeviceResources::ValidateDevice()
   DXGI_ADAPTER_DESC1 currentDesc;
   {
     ComPtr<IDXGIFactory1> currentFactory;
-    CreateDXGIFactory1(IID_PPV_ARGS(&currentFactory));
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&currentFactory))))
+      return;
 
     ComPtr<IDXGIAdapter1> currentDefaultAdapter;
-    currentFactory->EnumAdapters1(0, &currentDefaultAdapter);
+    if (FAILED(currentFactory->EnumAdapters1(0, &currentDefaultAdapter)))
+      return;
 
     currentDefaultAdapter->GetDesc1(&currentDesc);
   }
@@ -931,8 +939,16 @@ void DX::DeviceResources::OnDeviceLost(bool removed)
   if (pGUI)
     pGUI->GetWindowManager().SendMessage(GUI_MSG_NOTIFY_ALL, 0, 0, GUI_MSG_RENDERER_LOST);
 
+  // Callbacks run without the lock: they take their own locks, which other threads hold
+  // while calling Unregister(), and m_resourceSection is not recursive.
+  std::vector<ID3DResource*> resources;
+  {
+    critical_section::scoped_lock lock(m_resourceSection);
+    resources = m_resources;
+  }
+
   // tell any shared resources
-  for (auto res : m_resources)
+  for (auto res : resources)
   {
     // the most of resources like textures and buffers try to
     // receive and save their status from current device.
@@ -944,8 +960,14 @@ void DX::DeviceResources::OnDeviceLost(bool removed)
 
 void DX::DeviceResources::OnDeviceRestored()
 {
+  std::vector<ID3DResource*> resources;
+  {
+    critical_section::scoped_lock lock(m_resourceSection);
+    resources = m_resources;
+  }
+
   // tell any shared resources
-  for (auto res : m_resources)
+  for (auto res : resources)
     res->OnCreateDevice();
 
   auto pGUI = CServiceBroker::GetGUI();
@@ -1402,9 +1424,8 @@ void DX::DeviceResources::SetWindowPos(winrt::Rect rect)
 void DX::DeviceResources::Trim() const
 {
   ComPtr<IDXGIDevice3> dxgiDevice;
-  m_d3dDevice.As(&dxgiDevice);
-
-  dxgiDevice->Trim();
+  if (m_d3dDevice && SUCCEEDED(m_d3dDevice.As(&dxgiDevice)))
+    dxgiDevice->Trim();
 }
 
 #endif

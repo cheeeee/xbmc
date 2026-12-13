@@ -108,13 +108,20 @@ void CDXTexture::LoadToGPU()
     m_texture.GetDesc(&texDesc);
     usage = texDesc.Usage;
 
-    // if usage is not dynamic re-create texture with dynamic usage for future updates
-    if (usage != D3D11_USAGE_DYNAMIC && usage != D3D11_USAGE_STAGING)
+    // if usage is not dynamic re-create texture with dynamic usage for future updates,
+    // also when the size changed so the copy below never exceeds the mapped texture
+    if ((usage != D3D11_USAGE_DYNAMIC && usage != D3D11_USAGE_STAGING) ||
+        texDesc.Width != m_textureWidth || texDesc.Height != m_textureHeight)
     {
       m_texture.Release();
       usage = D3D11_USAGE_DYNAMIC;
 
-      m_texture.Create(m_textureWidth, m_textureHeight, IsMipmapped() ? 0 : 1, usage, GetFormat(), m_pixels, GetPitch());
+      // RGB8 source data is 24 bpp and must be expanded when copied, it cannot seed the texture
+      if (m_format != XB_FMT_RGB8)
+        m_texture.Create(m_textureWidth, m_textureHeight, IsMipmapped() ? 0 : 1, usage, GetFormat(), m_pixels, GetPitch());
+      else
+        m_texture.Create(m_textureWidth, m_textureHeight, IsMipmapped() ? 0 : 1, usage, GetFormat());
+
       if (m_texture.Get() == nullptr)
       {
         CLog::Log(LOGDEBUG, "CDXTexture::CDXTexture: Error creating new texture for size {} x {}.",
@@ -122,7 +129,7 @@ void CDXTexture::LoadToGPU()
         return;
       }
 
-      needUpdate = false;
+      needUpdate = m_format == XB_FMT_RGB8;
     }
   }
 
@@ -141,11 +148,12 @@ void CDXTexture::LoadToGPU()
       unsigned int rows = GetRows();
       if (m_format == XB_FMT_RGB8)
       {
+        const unsigned int width = std::min(m_textureWidth, dstPitch / 4);
         for (unsigned int y = 0; y < rows; y++)
         {
           unsigned char *dst2 = dst;
           unsigned char *src2 = src;
-          for (unsigned int x = 0; x < srcPitch / 3; x++, dst2 += 4, src2 += 3)
+          for (unsigned int x = 0; x < width; x++, dst2 += 4, src2 += 3)
           {
             dst2[0] = src2[2];
             dst2[1] = src2[1];
@@ -169,12 +177,12 @@ void CDXTexture::LoadToGPU()
           dst += dstPitch;
         }
       }
+      m_texture.UnlockRect(0);
     }
     else
     {
       CLog::LogF(LOGERROR, "failed to lock texture.");
     }
-    m_texture.UnlockRect(0);
     if (usage != D3D11_USAGE_STAGING && IsMipmapped())
       m_texture.GenerateMipmaps();
   }

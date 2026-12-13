@@ -241,7 +241,8 @@ bool CD3DTexture::CreateInternal(const void* pixels /* nullptr */, unsigned int 
 
   UINT miscFlags = 0;
   bool autogenmm = false;
-  if (m_mipLevels == 0 && DX::Windowing()->IsFormatSupport(m_format, D3D11_FORMAT_SUPPORT_MIP_AUTOGEN))
+  if (m_mipLevels == 0 && m_usage != D3D11_USAGE_DYNAMIC &&
+      DX::Windowing()->IsFormatSupport(m_format, D3D11_FORMAT_SUPPORT_MIP_AUTOGEN))
   {
     autogenmm = pixels != nullptr;
     miscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
