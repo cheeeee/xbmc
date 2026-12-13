@@ -2462,17 +2462,21 @@ bool CActiveAE::RunStages()
               if(nb_loops > 1)
                 volume *= (*it)->m_limiter.Run((float**)out->pkt->data, out->pkt->config.channels, i*nb_floats, out->pkt->planes > 1);
 
-              for(int j=0; j<out->pkt->planes; j++)
+              if (volume != 1.0f)
               {
-#if defined(HAVE_SSE) && defined(__SSE__)
-                CAEUtil::SSEMulArray((float*)out->pkt->data[j]+i*nb_floats, volume, nb_floats);
-#else
-                float* fbuffer = (float*) out->pkt->data[j]+i*nb_floats;
-                for (int k = 0; k < nb_floats; ++k)
+                for (int j = 0; j < out->pkt->planes; j++)
                 {
-                  fbuffer[k] *= volume;
-                }
+#if defined(HAVE_SSE) && defined(__SSE__)
+                  CAEUtil::SSEMulArray((float*)out->pkt->data[j] + i * nb_floats, volume,
+                                       nb_floats);
+#else
+                  float* fbuffer = (float*)out->pkt->data[j] + i * nb_floats;
+                  for (int k = 0; k < nb_floats; ++k)
+                  {
+                    fbuffer[k] *= volume;
+                  }
 #endif
+                }
               }
             }
           }
