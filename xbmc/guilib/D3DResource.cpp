@@ -1112,7 +1112,7 @@ void CD3DVertexShader::BindShader()
   if (!m_inited)
     return;
 
-  ComPtr<ID3D11DeviceContext> pContext = DX::DeviceResources::Get()->GetD3DContext();
+  ID3D11DeviceContext* pContext = DX::DeviceResources::Get()->GetD3DContext();
   if (!pContext)
     return;
 
@@ -1125,7 +1125,7 @@ void CD3DVertexShader::UnbindShader()
   if (!m_inited)
     return;
 
-  ComPtr<ID3D11DeviceContext> pContext = DX::DeviceResources::Get()->GetD3DContext();
+  ID3D11DeviceContext* pContext = DX::DeviceResources::Get()->GetD3DContext();
   pContext->IASetInputLayout(nullptr);
   pContext->VSSetShader(nullptr, nullptr, 0);
 }
@@ -1236,7 +1236,7 @@ void CD3DPixelShader::BindShader()
   if (!m_inited)
     return;
 
-  ComPtr<ID3D11DeviceContext> pContext = DX::DeviceResources::Get()->GetD3DContext();
+  ID3D11DeviceContext* pContext = DX::DeviceResources::Get()->GetD3DContext();
   if (!pContext)
     return;
 
@@ -1248,7 +1248,7 @@ void CD3DPixelShader::UnbindShader()
   if (!m_inited)
     return;
 
-  ComPtr<ID3D11DeviceContext> pContext = DX::DeviceResources::Get()->GetD3DContext();
+  ID3D11DeviceContext* pContext = DX::DeviceResources::Get()->GetD3DContext();
   pContext->IASetInputLayout(nullptr);
   pContext->PSSetShader(nullptr, nullptr, 0);
 }
