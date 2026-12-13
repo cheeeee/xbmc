@@ -46,6 +46,7 @@ void CDataCacheCore::Reset()
   {
     std::unique_lock lock(m_contentSection);
     m_contentInfo.Reset();
+    ++m_contentGeneration;
   }
   m_timeInfo = {};
 }
@@ -367,9 +368,10 @@ void CDataCacheCore::SetEditList(const std::vector<EDL::Edit>& editList)
 {
   std::unique_lock lock(m_contentSection);
   m_contentInfo.SetEditList(editList);
+  ++m_contentGeneration;
 }
 
-const std::vector<EDL::Edit>& CDataCacheCore::GetEditList() const
+std::vector<EDL::Edit> CDataCacheCore::GetEditList() const
 {
   std::unique_lock lock(m_contentSection);
   return m_contentInfo.GetEditList();
@@ -379,9 +381,10 @@ void CDataCacheCore::SetCuts(const std::vector<std::chrono::milliseconds>& cuts)
 {
   std::unique_lock lock(m_contentSection);
   m_contentInfo.SetCuts(cuts);
+  ++m_contentGeneration;
 }
 
-const std::vector<std::chrono::milliseconds>& CDataCacheCore::GetCuts() const
+std::vector<std::chrono::milliseconds> CDataCacheCore::GetCuts() const
 {
   std::unique_lock lock(m_contentSection);
   return m_contentInfo.GetCuts();
@@ -391,9 +394,10 @@ void CDataCacheCore::SetSceneMarkers(const std::vector<std::chrono::milliseconds
 {
   std::unique_lock lock(m_contentSection);
   m_contentInfo.SetSceneMarkers(sceneMarkers);
+  ++m_contentGeneration;
 }
 
-const std::vector<std::chrono::milliseconds>& CDataCacheCore::GetSceneMarkers() const
+std::vector<std::chrono::milliseconds> CDataCacheCore::GetSceneMarkers() const
 {
   std::unique_lock lock(m_contentSection);
   return m_contentInfo.GetSceneMarkers();
@@ -403,9 +407,10 @@ void CDataCacheCore::SetChapters(const std::vector<std::pair<std::string, int64_
 {
   std::unique_lock lock(m_contentSection);
   m_contentInfo.SetChapters(chapters);
+  ++m_contentGeneration;
 }
 
-const std::vector<std::pair<std::string, int64_t>>& CDataCacheCore::GetChapters() const
+std::vector<std::pair<std::string, int64_t>> CDataCacheCore::GetChapters() const
 {
   std::unique_lock lock(m_contentSection);
   return m_contentInfo.GetChapters();
@@ -415,9 +420,10 @@ void CDataCacheCore::SetBookmarks(const std::vector<std::chrono::milliseconds>& 
 {
   std::unique_lock lock(m_contentSection);
   m_contentInfo.SetBookmarks(bookmarks);
+  ++m_contentGeneration;
 }
 
-const std::vector<std::chrono::milliseconds>& CDataCacheCore::GetBookmarks() const
+std::vector<std::chrono::milliseconds> CDataCacheCore::GetBookmarks() const
 {
   std::unique_lock lock(m_contentSection);
   return m_contentInfo.GetBookmarks();
