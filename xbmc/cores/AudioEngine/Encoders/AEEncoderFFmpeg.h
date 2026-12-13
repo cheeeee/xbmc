@@ -30,6 +30,7 @@ public:
   int Encode(uint8_t* in, int in_size, uint8_t* out, int out_size) override;
   double GetDelay(unsigned int bufferSize) override;
 private:
+  void Dispose();
   unsigned int BuildChannelLayout(const int64_t ffmap, CAEChannelInfo& layout);
 
   std::string m_CodecName;
@@ -37,6 +38,8 @@ private:
   unsigned int m_BitRate = 0;
   AEAudioFormat m_CurrentFormat;
   AVCodecContext* m_CodecCtx;
+  AVFrame* m_Frame = nullptr;
+  AVPacket* m_Pkt = nullptr;
   CAEChannelInfo m_Layout;
   int m_BufferSize = 0;
   int m_OutputSize = 0;
