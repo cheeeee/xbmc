@@ -412,7 +412,7 @@ bool CContext::CreateContext()
 
 void CContext::DestroyContext()
 {
-  delete[] m_input_list;
+  m_input_list.clear();
   m_pD3D11Device = nullptr;
   m_pD3D11Context = nullptr;
 #ifdef _DEBUG
@@ -431,10 +431,8 @@ void CContext::DestroyContext()
 
 void CContext::QueryCaps()
 {
-  m_input_count = m_pD3D11Device->GetVideoDecoderProfileCount();
-
-  m_input_list = new GUID[m_input_count];
-  for (unsigned i = 0; i < m_input_count; i++)
+  m_input_list.assign(m_pD3D11Device->GetVideoDecoderProfileCount(), GUID{});
+  for (size_t i = 0; i < m_input_list.size(); i++)
   {
     if (FAILED(m_pD3D11Device->GetVideoDecoderProfile(i, &m_input_list[i])))
     {
@@ -461,7 +459,7 @@ bool CContext::GetFormatAndConfig(AVCodecContext* avctx, D3D11_VIDEO_DECODER_DES
       continue;
 
     bool supported = false;
-    for (unsigned i = 0; i < m_input_count && !supported; i++)
+    for (size_t i = 0; i < m_input_list.size() && !supported; i++)
     {
       supported = IsEqualGUID(m_input_list[i], *mode.guid) != 0;
     }
@@ -1210,6 +1208,8 @@ void CDecoder::Close()
   std::unique_lock lock(m_section);
   m_pD3D11Decoder = nullptr;
   m_pD3D11Context = nullptr;
+  m_avD3D11Context->decoder = nullptr;
+  m_avD3D11Context->video_context = nullptr;
 
   if (m_videoBuffer)
   {
@@ -1622,7 +1622,12 @@ CDVDVideoCodec::VCReturn CDecoder::Check(AVCodecContext* avctx)
   if (avctx->refs > m_refs)
   {
     CLog::LogF(LOGWARNING, "number of required reference frames increased, recreating decoder.");
-    Close();
+    if (!Open(avctx, avctx, avctx->pix_fmt))
+    {
+      CLog::LogF(LOGERROR, "decoder was not able to reopen.");
+      Close();
+      return CDVDVideoCodec::VC_ERROR;
+    }
     return CDVDVideoCodec::VC_FLUSHED;
   }
 
@@ -1682,7 +1687,15 @@ bool CDecoder::OpenDecoder()
 
   if (!m_dxvaContext->CreateDecoder(m_format, *m_avD3D11Context->cfg, m_pD3D11Decoder.GetAddressOf(),
                                      m_pD3D11Context.GetAddressOf()))
+  {
+    // the surfaces are not owned by the buffer pool yet
+    for (unsigned i = 0; i < m_avD3D11Context->surface_count; i++)
+    {
+      m_avD3D11Context->surface[i]->Release();
+      m_avD3D11Context->surface[i] = nullptr;
+    }
     return false;
+  }
 
   if (m_dxvaContext->IsContextShared())
   {
@@ -1778,6 +1791,8 @@ unsigned CDecoder::GetAllowedReferences()
 
 void CDecoder::CloseDXVADecoder()
 {
-  std::unique_lock lock(m_section);
-  m_pD3D11Decoder = nullptr;
+  // Called with CContext::m_section held, so a busy decoder is skipped instead of waited for
+  std::unique_lock lock(m_section, std::try_to_lock);
+  if (lock.owns_lock())
+    m_pD3D11Decoder = nullptr;
 }
