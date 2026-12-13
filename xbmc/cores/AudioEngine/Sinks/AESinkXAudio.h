@@ -11,7 +11,12 @@
 #include "cores/AudioEngine/Interfaces/AESink.h"
 #include "cores/AudioEngine/Utils/AEDeviceInfo.h"
 
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <climits>
 #include <stdint.h>
+#include <vector>
 
 #include <x3daudio.h>
 #include <xapofx.h>
@@ -41,23 +46,15 @@ public:
     static void EnumerateDevicesEx(AEDeviceInfoList &deviceInfoList, bool force = false);
 
 private:
-    struct buffer_ctx
+    struct PacketBuffer
     {
-      uint8_t *data;
-      uint32_t frames;
-      CAESinkXAudio* sink;
-
-      ~buffer_ctx()
-      {
-        delete[] data;
-        sink->m_framesInBuffers -= frames;
-        sink = nullptr;
-      }
+      std::vector<uint8_t> data;
+      uint32_t frames{0};
     };
 
     struct VoiceCallback : public IXAudio2VoiceCallback
     {
-      VoiceCallback()
+      explicit VoiceCallback(CAESinkXAudio& sink) : m_sink(sink)
       {
         mBufferEnd.reset(CreateEventEx(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE));
         if (!mBufferEnd)
@@ -86,9 +83,11 @@ private:
       STDMETHOD_(void, OnBufferStart)(void*) override {}
       STDMETHOD_(void, OnBufferEnd)(void* context) override
       {
+        // Counters must be updated before the event wakes up AddPackets()
+        const auto* packet = static_cast<const PacketBuffer*>(context);
+        m_sink.m_framesInBuffers -= packet->frames;
+        --m_sink.m_buffersInFlight;
         SetEvent(mBufferEnd.get());
-        struct buffer_ctx *ctx = static_cast<struct buffer_ctx*>(context);
-        delete ctx;
       }
 
       STDMETHOD_(void, OnLoopEnd)(void*) override {}
@@ -103,6 +102,7 @@ private:
             CloseHandle(h);
         }
       };
+      CAESinkXAudio& m_sink;
       std::unique_ptr<void, handle_closer> mBufferEnd;
       HANDLE m_StreamEndEvent{0};
     };
@@ -115,24 +115,45 @@ private:
      */
     bool AddEndOfStreamPacket();
     /*!
-     * \brief Create a XAUDIO2_BUFFER with a struct buffer_ctx in pContext member, which must
-     * be deleted either manually or by XAudio2 BufferEnd callback to avoid memory leaks.
+     * \brief Create a XAUDIO2_BUFFER backed by the next free PacketBuffer of the pool, which
+     * must have been made available by WaitForPacketBuffer().
      * \param data data of the frames to copy. if null, the new buffer will contain silence.
-     * \param frames number of frames
+     * \param frames number of frames, at most the sink format frames
      * \param offset offset from the start in the data buffer.
      * \return the new buffer
      */
     XAUDIO2_BUFFER BuildXAudio2Buffer(uint8_t** data, unsigned int frames, unsigned int offset);
+    /*!
+     * \brief Submit a buffer made by BuildXAudio2Buffer() to the voice and account for it.
+     * \return the result of SubmitSourceBuffer. On failure nothing is accounted.
+     */
+    HRESULT SubmitPacketBuffer(const XAUDIO2_BUFFER& xbuffer, unsigned int frames);
+    /*!
+     * \brief Wait until a PacketBuffer is free and at most maxFramesQueued frames are queued.
+     * \return false on timeout
+     */
+    bool WaitForPacketBuffer(unsigned int maxFramesQueued = UINT_MAX);
+    /*!
+     * \brief Wait until XAudio2 has released all queued PacketBuffers.
+     * \return false on timeout
+     */
+    bool WaitForBuffersReleased(std::chrono::milliseconds timeout);
 
     Microsoft::WRL::ComPtr<IXAudio2> m_xAudio2;
     IXAudio2MasteringVoice* m_masterVoice{nullptr};
     IXAudio2SourceVoice* m_sourceVoice{nullptr};
-    VoiceCallback m_voiceCallback;
+    VoiceCallback m_voiceCallback{*this};
 
     AEAudioFormat m_format;
 
     uint64_t m_sinkFrames{0};
     std::atomic<uint16_t> m_framesInBuffers{0};
+
+    // Packet buffers are submitted and released by XAudio2 in FIFO order
+    static constexpr size_t PACKET_BUFFER_COUNT{16};
+    std::array<PacketBuffer, PACKET_BUFFER_COUNT> m_packetBuffers;
+    size_t m_packetHead{0}; // next buffer to submit, only used by the sink thread
+    std::atomic<size_t> m_buffersInFlight{0};
 
     // time between next buffer of data from SoftAE and driver call for data
     double m_avgTimeWaiting{50.0};

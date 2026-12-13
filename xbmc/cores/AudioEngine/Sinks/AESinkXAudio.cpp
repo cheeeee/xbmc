@@ -222,21 +222,9 @@ void CAESinkXAudio::Deinitialize()
       m_sourceVoice->Stop();
       m_sourceVoice->FlushSourceBuffers();
 
-      // Stop and FlushSourceBuffers are async, wait for queued buffers to be released by XAudio2.
-      // callbacks don't seem to be called otherwise, with memory leakage.
-      XAUDIO2_VOICE_STATE state{};
-      do
-      {
-        if (WAIT_OBJECT_0 != WaitForSingleObject(m_voiceCallback.mBufferEnd.get(), 500))
-        {
-          CLog::LogF(LOGERROR, "timeout waiting for buffer flush - possible buffer memory leak");
-          break;
-        }
-        m_sourceVoice->GetState(&state, 0);
-      } while (state.BuffersQueued > 0);
-
-      m_sinkFrames = 0;
-      m_framesInBuffers = 0;
+      // FlushSourceBuffers is async, wait for queued buffers to be released by XAudio2
+      if (!WaitForBuffersReleased(std::chrono::milliseconds(500)))
+        CLog::LogF(LOGERROR, "timeout waiting for buffer flush");
     }
     catch (...)
     {
@@ -247,6 +235,12 @@ void CAESinkXAudio::Deinitialize()
 
   SafeDestroyVoice(&m_sourceVoice);
   SafeDestroyVoice(&m_masterVoice);
+
+  // No callback can run anymore, buffers still queued were dropped by the voice destruction
+  m_sinkFrames = 0;
+  m_framesInBuffers = 0;
+  m_buffersInFlight = 0;
+  m_packetHead = 0;
 
   m_initialized = false;
 }
@@ -290,21 +284,32 @@ unsigned int CAESinkXAudio::AddPackets(uint8_t **data, unsigned int frames, unsi
   if (!m_initialized)
     return 0;
 
+  if (frames > m_format.m_frames)
+  {
+    CLog::LogF(LOGERROR, "{} frames exceed the packet size of {} frames", frames,
+               m_format.m_frames);
+    return INT_MAX;
+  }
+
   HRESULT hr = S_OK;
 
   LARGE_INTEGER timerStart;
   LARGE_INTEGER timerStop;
 
-  XAUDIO2_BUFFER xbuffer = BuildXAudio2Buffer(data, frames, offset);
-
   if (!m_running) //first time called, pre-fill buffer then start voice
   {
+    if (!WaitForPacketBuffer())
+    {
+      CLog::LogF(LOGERROR, "voice buffer timed out");
+      return INT_MAX;
+    }
+
     m_sourceVoice->Stop();
-    hr = m_sourceVoice->SubmitSourceBuffer(&xbuffer);
+    XAUDIO2_BUFFER xbuffer = BuildXAudio2Buffer(data, frames, offset);
+    hr = SubmitPacketBuffer(xbuffer, frames);
     if (FAILED(hr))
     {
       CLog::LogF(LOGERROR, "voice submit buffer failed due to {}", CWIN32Util::FormatHRESULT(hr));
-      delete xbuffer.pContext;
       return 0;
     }
     hr = m_sourceVoice->Start(0, XAUDIO2_COMMIT_NOW);
@@ -312,11 +317,8 @@ unsigned int CAESinkXAudio::AddPackets(uint8_t **data, unsigned int frames, unsi
     {
       CLog::LogF(LOGERROR, "voice start failed due to {}", CWIN32Util::FormatHRESULT(hr));
       m_isDirty = true; //flag new device or re-init needed
-      delete xbuffer.pContext;
       return INT_MAX;
     }
-    m_sinkFrames += frames;
-    m_framesInBuffers += frames;
     m_running = true; //signal that we're processing frames
     return frames;
   }
@@ -325,16 +327,10 @@ unsigned int CAESinkXAudio::AddPackets(uint8_t **data, unsigned int frames, unsi
   QueryPerformanceCounter(&timerStart);
 
   /* Wait for Audio Driver to tell us it's got a buffer available */
-  while (m_format.m_frames * XAUDIO_BUFFERS_IN_QUEUE <= m_framesInBuffers.load())
+  if (!WaitForPacketBuffer(m_format.m_frames * XAUDIO_BUFFERS_IN_QUEUE - 1))
   {
-    DWORD eventAudioCallback;
-    eventAudioCallback = WaitForSingleObjectEx(m_voiceCallback.mBufferEnd.get(), 1100, TRUE);
-    if (eventAudioCallback != WAIT_OBJECT_0)
-    {
-      CLog::LogF(LOGERROR, "voice buffer timed out");
-      delete xbuffer.pContext;
-      return INT_MAX;
-    }
+    CLog::LogF(LOGERROR, "voice buffer timed out");
+    return INT_MAX;
   }
 
   if (!m_running)
@@ -351,16 +347,13 @@ unsigned int CAESinkXAudio::AddPackets(uint8_t **data, unsigned int frames, unsi
                (int)m_avgTimeWaiting);
   }
 
-  hr = m_sourceVoice->SubmitSourceBuffer(&xbuffer);
+  XAUDIO2_BUFFER xbuffer = BuildXAudio2Buffer(data, frames, offset);
+  hr = SubmitPacketBuffer(xbuffer, frames);
   if (FAILED(hr))
   {
     CLog::LogF(LOGERROR, "submitting buffer failed due to {}", CWIN32Util::FormatHRESULT(hr));
-    delete xbuffer.pContext;
     return INT_MAX;
   }
-
-  m_sinkFrames += frames;
-  m_framesInBuffers += frames;
 
   return frames;
 }
@@ -854,6 +847,9 @@ initialize:
 
   m_format = format;
 
+  for (PacketBuffer& packet : m_packetBuffers)
+    packet.data.resize(static_cast<size_t>(m_format.m_frames) * m_format.m_frameSize);
+
   CLog::LogF(LOGINFO, "XAudio Sink Initialized using: {}, {}, {}",
              CAEUtil::DataFormatToStr(format.m_dataFormat), wfxex.Format.nSamplesPerSec,
              wfxex.Format.nChannels);
@@ -919,10 +915,13 @@ void CAESinkXAudio::Drain()
       }
 
       m_sourceVoice->Stop();
+      m_sourceVoice->FlushSourceBuffers();
       ResetEvent(m_voiceCallback.m_StreamEndEvent);
 
+      if (!WaitForBuffersReleased(std::chrono::milliseconds(500)))
+        CLog::LogF(LOGERROR, "timeout waiting for buffer flush");
+
       m_sinkFrames = 0;
-      m_framesInBuffers = 0;
     }
     catch (...)
     {
@@ -936,20 +935,22 @@ bool CAESinkXAudio::AddEndOfStreamPacket()
 {
   constexpr unsigned int frames{1};
 
-  XAUDIO2_BUFFER xbuffer = BuildXAudio2Buffer(nullptr, frames, 0);
-  xbuffer.Flags = XAUDIO2_END_OF_STREAM;
-
-  HRESULT hr = m_sourceVoice->SubmitSourceBuffer(&xbuffer);
-
-  if (hr != S_OK)
+  if (!WaitForPacketBuffer())
   {
-    CLog::LogF(LOGERROR, "SubmitSourceBuffer failed due to {:X}", hr);
-    delete xbuffer.pContext;
+    CLog::LogF(LOGERROR, "voice buffer timed out");
     return false;
   }
 
-  m_sinkFrames += frames;
-  m_framesInBuffers += frames;
+  XAUDIO2_BUFFER xbuffer = BuildXAudio2Buffer(nullptr, frames, 0);
+  xbuffer.Flags = XAUDIO2_END_OF_STREAM;
+
+  const HRESULT hr = SubmitPacketBuffer(xbuffer, frames);
+  if (FAILED(hr))
+  {
+    CLog::LogF(LOGERROR, "SubmitSourceBuffer failed due to {:X}", hr);
+    return false;
+  }
+
   return true;
 }
 
@@ -959,20 +960,63 @@ XAUDIO2_BUFFER CAESinkXAudio::BuildXAudio2Buffer(uint8_t** data,
 {
   const unsigned int dataLength{frames * m_format.m_frameSize};
 
-  struct buffer_ctx* ctx = new buffer_ctx;
-  ctx->data = new uint8_t[dataLength];
-  ctx->frames = frames;
-  ctx->sink = this;
+  PacketBuffer& packet = m_packetBuffers[m_packetHead];
+  packet.frames = frames;
 
   if (data)
-    memcpy(ctx->data, data[0] + offset * m_format.m_frameSize, dataLength);
+    memcpy(packet.data.data(), data[0] + offset * m_format.m_frameSize, dataLength);
   else
-    CAEUtil::GenerateSilence(m_format.m_dataFormat, m_format.m_frameSize, ctx->data, frames);
+    CAEUtil::GenerateSilence(m_format.m_dataFormat, m_format.m_frameSize, packet.data.data(),
+                             frames);
 
   XAUDIO2_BUFFER xbuffer{};
   xbuffer.AudioBytes = dataLength;
-  xbuffer.pAudioData = ctx->data;
-  xbuffer.pContext = ctx;
+  xbuffer.pAudioData = packet.data.data();
+  xbuffer.pContext = &packet;
 
   return xbuffer;
+}
+
+HRESULT CAESinkXAudio::SubmitPacketBuffer(const XAUDIO2_BUFFER& xbuffer, unsigned int frames)
+{
+  // The callback can run before SubmitSourceBuffer returns, so account for the buffer first
+  m_framesInBuffers += frames;
+  ++m_buffersInFlight;
+
+  const HRESULT hr = m_sourceVoice->SubmitSourceBuffer(&xbuffer);
+  if (FAILED(hr))
+  {
+    m_framesInBuffers -= frames;
+    --m_buffersInFlight;
+    return hr;
+  }
+
+  m_packetHead = (m_packetHead + 1) % PACKET_BUFFER_COUNT;
+  m_sinkFrames += frames;
+  return hr;
+}
+
+bool CAESinkXAudio::WaitForPacketBuffer(unsigned int maxFramesQueued)
+{
+  while (m_buffersInFlight.load() >= PACKET_BUFFER_COUNT ||
+         m_framesInBuffers.load() > maxFramesQueued)
+  {
+    if (WaitForSingleObjectEx(m_voiceCallback.mBufferEnd.get(), 1100, TRUE) != WAIT_OBJECT_0)
+      return false;
+  }
+  return true;
+}
+
+bool CAESinkXAudio::WaitForBuffersReleased(std::chrono::milliseconds timeout)
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (m_buffersInFlight.load() > 0)
+  {
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (remaining.count() <= 0)
+      return false;
+    WaitForSingleObject(m_voiceCallback.mBufferEnd.get(), static_cast<DWORD>(remaining.count()));
+  }
+  return true;
 }
