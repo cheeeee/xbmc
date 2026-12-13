@@ -55,7 +55,10 @@ static winrt::Point GetScreenPoint(winrt::Point point)
 }
 
 CWinEventsWin10::CWinEventsWin10() = default;
-CWinEventsWin10::~CWinEventsWin10() = default;
+CWinEventsWin10::~CWinEventsWin10()
+{
+  CServiceBroker::GetAnnouncementManager()->RemoveAnnouncer(this);
+}
 
 void CWinEventsWin10::InitOSKeymap(void)
 {
@@ -117,20 +120,32 @@ void CWinEventsWin10::InitEventHandlers(const CoreWindow& window)
   //window->SetPointerCapture();
 
   // window
-  window.SizeChanged({ this, &CWinEventsWin10::OnWindowSizeChanged });
-  window.ResizeStarted({ this, &CWinEventsWin10::OnWindowResizeStarted });
-  window.ResizeCompleted({ this, &CWinEventsWin10::OnWindowResizeCompleted });
-  window.Closed({ this, &CWinEventsWin10::OnWindowClosed});
+  m_sizeChangedRevoker =
+      window.SizeChanged(winrt::auto_revoke, { this, &CWinEventsWin10::OnWindowSizeChanged });
+  m_resizeStartedRevoker =
+      window.ResizeStarted(winrt::auto_revoke, { this, &CWinEventsWin10::OnWindowResizeStarted });
+  m_resizeCompletedRevoker =
+      window.ResizeCompleted(
+          winrt::auto_revoke, { this, &CWinEventsWin10::OnWindowResizeCompleted });
+  m_closedRevoker = window.Closed(winrt::auto_revoke, { this, &CWinEventsWin10::OnWindowClosed });
   window.VisibilityChanged(CWinEventsWin10::OnVisibilityChanged);
   window.Activated(CWinEventsWin10::OnWindowActivationChanged);
   // mouse, touch and pen
-  window.PointerPressed({ this, &CWinEventsWin10::OnPointerPressed });
-  window.PointerMoved({ this, &CWinEventsWin10::OnPointerMoved });
-  window.PointerReleased({ this, &CWinEventsWin10::OnPointerReleased });
-  window.PointerExited({ this, &CWinEventsWin10::OnPointerExited });
-  window.PointerWheelChanged({ this, &CWinEventsWin10::OnPointerWheelChanged });
+  m_pointerPressedRevoker =
+      window.PointerPressed(winrt::auto_revoke, { this, &CWinEventsWin10::OnPointerPressed });
+  m_pointerMovedRevoker =
+      window.PointerMoved(winrt::auto_revoke, { this, &CWinEventsWin10::OnPointerMoved });
+  m_pointerReleasedRevoker =
+      window.PointerReleased(winrt::auto_revoke, { this, &CWinEventsWin10::OnPointerReleased });
+  m_pointerExitedRevoker =
+      window.PointerExited(winrt::auto_revoke, { this, &CWinEventsWin10::OnPointerExited });
+  m_pointerWheelChangedRevoker =
+      window.PointerWheelChanged(
+          winrt::auto_revoke, { this, &CWinEventsWin10::OnPointerWheelChanged });
   // keyboard
-  window.Dispatcher().AcceleratorKeyActivated({ this, &CWinEventsWin10::OnAcceleratorKeyActivated });
+  m_acceleratorKeyActivatedRevoker =
+      window.Dispatcher().AcceleratorKeyActivated(
+          winrt::auto_revoke, { this, &CWinEventsWin10::OnAcceleratorKeyActivated });
   // display
   DisplayInformation currentDisplayInformation = DisplayInformation::GetForCurrentView();
   currentDisplayInformation.DpiChanged(CWinEventsWin10::OnDpiChanged);
@@ -419,8 +434,9 @@ void CWinEventsWin10::OnPointerWheelChanged(const CoreWindow&, const PointerEven
 {
   XBMC_Event newEvent = {};
   newEvent.type = XBMC_MOUSEBUTTONDOWN;
-  newEvent.button.x = args.CurrentPoint().Position().X;
-  newEvent.button.y = args.CurrentPoint().Position().Y;
+  auto position = GetScreenPoint(args.CurrentPoint().Position());
+  newEvent.button.x = position.X;
+  newEvent.button.y = position.Y;
   newEvent.button.button = args.CurrentPoint().Properties().MouseWheelDelta() > 0 ? XBMC_BUTTON_WHEELUP : XBMC_BUTTON_WHEELDOWN;
   MessagePush(&newEvent);
   newEvent.type = XBMC_MOUSEBUTTONUP;
@@ -469,7 +485,7 @@ void CWinEventsWin10::Kodi_KeyEvent(unsigned int vkey,
   if ((window.GetKeyState(VirtualKey::LeftWindows) & State::Down) == State::Down)
     mod |= XBMCKMOD_LSUPER;
   if ((window.GetKeyState(VirtualKey::RightWindows) & State::Down) == State::Down)
-    mod |= XBMCKMOD_LSUPER;
+    mod |= XBMCKMOD_RSUPER;
 
   keysym.mod = static_cast<XBMCMod>(mod);
 
@@ -578,7 +594,7 @@ void CWinEventsWin10::OnDpiChanged(const DisplayInformation& sender, const winrt
   //critical_section::scoped_lock lock(m_deviceResources->GetCriticalSection());
   RECT resizeRect = { 0,0,0,0 };
   DX::Windowing()->DPIChanged(sender.LogicalDpi(), resizeRect);
-  CGenericTouchInputHandler::GetInstance().SetScreenDPI(DX::DisplayMetrics::Dpi100);
+  CGenericTouchInputHandler::GetInstance().SetScreenDPI(sender.LogicalDpi());
 }
 
 void CWinEventsWin10::OnOrientationChanged(const DisplayInformation&, const winrt::IInspectable&)

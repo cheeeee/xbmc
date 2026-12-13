@@ -18,6 +18,7 @@
 #include <concurrent_queue.h>
 #include <winrt/Windows.Gaming.Input.h>
 #include <winrt/Windows.Media.h>
+#include <winrt/Windows.UI.Core.h>
 
 class CRemoteControlXbox;
 
@@ -89,4 +90,15 @@ private:
   XbmcThreads::EndTime<> m_gamepadInputScanTimeout;
   winrt::Windows::Gaming::Input::Gamepad::GamepadAdded_revoker m_gamepadAddedRevoker;
   winrt::Windows::Gaming::Input::Gamepad::GamepadRemoved_revoker m_gamepadRemovedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::SizeChanged_revoker m_sizeChangedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::ResizeStarted_revoker m_resizeStartedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::ResizeCompleted_revoker m_resizeCompletedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::Closed_revoker m_closedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::PointerPressed_revoker m_pointerPressedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::PointerMoved_revoker m_pointerMovedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::PointerReleased_revoker m_pointerReleasedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::PointerExited_revoker m_pointerExitedRevoker;
+  winrt::Windows::UI::Core::CoreWindow::PointerWheelChanged_revoker m_pointerWheelChangedRevoker;
+  winrt::Windows::UI::Core::CoreDispatcher::AcceleratorKeyActivated_revoker
+      m_acceleratorKeyActivatedRevoker;
 };
