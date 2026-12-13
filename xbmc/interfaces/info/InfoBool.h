@@ -36,8 +36,15 @@ public:
   inline bool Get(int contextWindow, const CGUIListItem* item = nullptr)
   {
     if (item && m_listItemDependent)
+    {
+      // Per-item results must not replace the value cached for Get(ctx, nullptr)
+      const bool cachedValue = m_value;
       Update(contextWindow, item);
-    else if (m_refreshCounter != m_parentRefreshCounter || m_refreshCounter == 0)
+      const bool itemValue = m_value;
+      m_value = cachedValue;
+      return itemValue;
+    }
+    if (m_refreshCounter != m_parentRefreshCounter || m_refreshCounter == 0)
     {
       Update(contextWindow, nullptr);
       m_refreshCounter = m_parentRefreshCounter;

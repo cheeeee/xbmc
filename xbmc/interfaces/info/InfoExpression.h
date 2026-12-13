@@ -10,7 +10,6 @@
 
 #include "InfoBool.h"
 
-#include <list>
 #include <stack>
 #include <utility>
 #include <vector>
@@ -105,7 +104,7 @@ private:
 
   private:
     node_type_t m_type;
-    std::list<InfoSubexpressionPtr> m_children;
+    std::vector<InfoSubexpressionPtr> m_children;
   };
 
   static operator_t GetOperator(char ch);
