@@ -15,6 +15,8 @@
 #include "threads/SystemClock.h"
 #include "utils/ColorUtils.h"
 
+#include <array>
+#include <atomic>
 #include <wrl/client.h>
 
 class ID3DResource;
@@ -73,6 +75,11 @@ public:
 
 protected:
   virtual void PresentRenderImpl(bool rendered) = 0;
+
+  static constexpr size_t FORMAT_SUPPORT_CACHE_SIZE = 192;
+  static constexpr uint64_t FORMAT_SUPPORT_CACHED_BIT = uint64_t{1} << 32;
+  // per DXGI_FORMAT: FORMAT_SUPPORT_CACHED_BIT | CheckFormatSupport() mask
+  mutable std::array<std::atomic<uint64_t>, FORMAT_SUPPORT_CACHE_SIZE> m_formatSupportCache{};
 
   bool CreateStates();
   bool InitGUIShader();
