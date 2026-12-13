@@ -60,11 +60,7 @@ public:
   std::string GetPlayerInfo() override;
   int GetAudioChannels() override;
 
-  double GetCurrentPts() override
-  {
-    std::unique_lock lock(m_info_section);
-    return m_info.pts;
-  }
+  double GetCurrentPts() override { return m_audioSink.GetPlayingPts(); }
 
   bool IsStalled() const override { return m_stalled;  }
   bool IsPassthrough() const override;
@@ -119,9 +115,12 @@ protected:
 
   struct SInfo
   {
-    std::string      info;
-    double           pts = DVD_NOPTS_VALUE;
-    bool             passthrough = false;
+    double bitrate = 0.0;
+    double resampleRatio = 0.0;
+    int queueLevel = 0;
+    int syncType = -1;
+    int disconAdjustCounter = 0;
+    bool passthrough = false;
   };
 
   mutable CCriticalSection m_info_section;
