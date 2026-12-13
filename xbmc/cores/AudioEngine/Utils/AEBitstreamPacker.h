@@ -25,6 +25,7 @@ public:
 
   void Pack(CAEStreamInfo &info, uint8_t* data, int size);
   bool PackPause(CAEStreamInfo &info, unsigned int millis, bool iecBursts);
+  void SetRetainLastBurst(bool retain);
 
   //! Re-emit the last complete burst. Returns false when none has been packed
   //! yet. The retained burst is not byte-swapped, so the caller swaps it as it
@@ -43,12 +44,10 @@ private:
   void PackEAC3(CAEStreamInfo &info, uint8_t* data, int size);
   void RetainBurst();
 
+  bool m_retainLastBurst = true;
   //! The last complete burst handed to the sink, kept apart from m_packedBuffer
   //! so re-emitting it cannot disturb an assembly in progress.
   std::vector<uint8_t> m_lastBurst;
-
-  std::vector<uint8_t> m_dtsHD;
-  unsigned int m_dtsHDSize = 0;
 
   std::vector<uint8_t> m_eac3;
   unsigned int m_eac3Size = 0;
