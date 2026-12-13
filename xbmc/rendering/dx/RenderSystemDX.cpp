@@ -61,6 +61,9 @@ bool CRenderSystemDX::InitRenderSystem()
 {
   m_bVSync = true;
 
+  for (auto& entry : m_formatSupportCache)
+    entry.store(0, std::memory_order_relaxed);
+
   // check various device capabilities
   CheckDeviceCaps();
 
@@ -120,15 +123,35 @@ void CRenderSystemDX::OnResize()
 
 bool CRenderSystemDX::IsFormatSupport(DXGI_FORMAT format, unsigned int usage) const
 {
-  ComPtr<ID3D11Device1> pD3DDev = m_deviceResources->GetD3DDevice();
-  UINT supported;
-  pD3DDev->CheckFormatSupport(format, &supported);
+  const size_t index = static_cast<size_t>(format);
+  const bool cacheable = index < FORMAT_SUPPORT_CACHE_SIZE;
+  if (cacheable)
+  {
+    const uint64_t cached = m_formatSupportCache[index].load(std::memory_order_relaxed);
+    if (cached & FORMAT_SUPPORT_CACHED_BIT)
+      return (static_cast<UINT>(cached) & usage) != 0;
+  }
+
+  ID3D11Device1* pD3DDev = m_deviceResources ? m_deviceResources->GetD3DDevice() : nullptr;
+  if (!pD3DDev)
+    return false;
+
+  UINT supported = 0;
+  if (FAILED(pD3DDev->CheckFormatSupport(format, &supported)))
+    supported = 0;
+
+  if (cacheable)
+    m_formatSupportCache[index].store(FORMAT_SUPPORT_CACHED_BIT | supported, std::memory_order_relaxed);
+
   return (supported & usage) != 0;
 }
 
 bool CRenderSystemDX::DestroyRenderSystem()
 {
   std::unique_lock lock(m_resourceSection);
+
+  for (auto& entry : m_formatSupportCache)
+    entry.store(0, std::memory_order_relaxed);
 
   if (m_pGUIShader)
   {
