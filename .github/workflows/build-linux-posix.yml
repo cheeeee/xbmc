@@ -1,0 +1,81 @@
+name: Build Kodi Linux POSIX + Tests
+
+on:
+  push:
+    branches:
+      - 'xbox-ci-*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Kodi Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint autotools-dev build-essential ccache cmake curl \
+            default-jre gawk gettext gperf meson nasm ninja-build pkg-config swig unzip zip \
+            libasound2-dev libass-dev libavahi-client-dev libavahi-common-dev \
+            libbluray-dev libbz2-dev libcdio-dev libcurl4-openssl-dev libdbus-1-dev \
+            libdrm-dev libdisplay-info-dev libegl1-mesa-dev libexiv2-dev libflac-dev libflatbuffers-dev \
+            libfmt-dev libfontconfig-dev libfreetype-dev libfribidi-dev libfstrcmp-dev \
+            libgbm-dev libgcrypt20-dev libgif-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libglu1-mesa-dev libgnutls28-dev libgpg-error-dev libgtest-dev libinput-dev \
+            libiso9660-dev libjpeg-dev liblcms2-dev liblzo2-dev libmicrohttpd-dev \
+            libnfs-dev libogg-dev libpcre2-dev libplist-dev libpng-dev libpulse-dev \
+            libsmbclient-dev libspdlog-dev libsqlite3-dev libssl-dev libtag1-dev \
+            libtiff-dev libtinyxml-dev libtinyxml2-dev libtool libudev-dev \
+            libunistring-dev libva-dev libvorbis-dev libxkbcommon-dev \
+            libxmu-dev libxrandr-dev libxt-dev libxslt1-dev nlohmann-json3-dev \
+            python3-dev python3-pil rapidjson-dev uuid-dev zlib1g-dev
+
+      - name: Configure Kodi (GBM + GLES + Tests)
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCORE_PLATFORM_NAME=gbm \
+            -DAPP_RENDER_SYSTEM=gles \
+            -DENABLE_TESTING=ON \
+            -DENABLE_INTERNAL_FFMPEG=ON \
+            -DENABLE_INTERNAL_CROSSGUID=ON \
+            -DENABLE_INTERNAL_DAV1D=ON \
+            -DENABLE_INTERNAL_FLATBUFFERS=ON \
+            -DENABLE_INTERNAL_FMT=ON \
+            -DENABLE_INTERNAL_SPDLOG=ON \
+            -DENABLE_INTERNAL_TAGLIB=ON \
+            -DENABLE_INTERNAL_GTEST=ON \
+            -DENABLE_INTERNAL_NFS=ON \
+            -DENABLE_INTERNAL_SWIG=ON \
+            -DENABLE_INTERNAL_UDFREAD=ON \
+            -DENABLE_INTERNAL_LIBDISPLAYINFO=ON \
+            -DENABLE_OPTICAL=OFF \
+            -DENABLE_VAAPI=OFF \
+            -DENABLE_VDPAU=OFF \
+            -DENABLE_AIRTUNES=OFF \
+            -DENABLE_AVAHI=OFF \
+            -DENABLE_BLUETOOTH=OFF \
+            -DENABLE_CEC=OFF \
+            -DENABLE_LIRCCLIENT=OFF \
+            -DENABLE_MYSQLCLIENT=OFF \
+            -DENABLE_MARIADBCLIENT=OFF \
+            -DENABLE_UPNP=OFF
+
+      - name: Build kodi-test
+        run: |
+          cmake --build build --target kodi-test -j"$(nproc)"
+
+      - name: Run targeted unit tests
+        run: |
+          ./build/kodi-test --gtest_filter="*SMB*:*InfoBool*:*LibraryGUIInfo*"
