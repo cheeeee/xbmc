@@ -15,6 +15,7 @@
 #include "guilib/D3DResource.h"
 #include "utils/Geometry.h"
 
+#include <array>
 #include <mutex>
 
 #include <wrl/client.h>
@@ -47,7 +48,7 @@ public:
               float brightness,
               float hue,
               float saturation);
-  uint8_t PastRefs() const { return std::min(m_procCaps.m_rateCaps.PastFrames, 4u); }
+  uint8_t PastRefs() const { return std::min(m_procCaps.m_rateCaps.PastFrames, MAX_PAST_VIEWS); }
 
   /*!
    * \brief Configure the processor for the provided conversion.
@@ -78,7 +79,7 @@ protected:
   bool OpenProcessor();
   void ApplyFilter(
       D3D11_VIDEO_PROCESSOR_FILTER filter, float value, int min, int max, int def) const;
-  ComPtr<ID3D11VideoProcessorInputView> GetInputView(CRenderBuffer* view) const;
+  ComPtr<ID3D11VideoProcessorInputView> GetInputView(CRenderBuffer* view);
   /*!
    * \brief Apply new video settings if there was a change. Returns true if a parameter changed, false otherwise.
    */
@@ -98,8 +99,29 @@ protected:
 
   ComPtr<ID3D11VideoDevice> m_pVideoDevice;
   ComPtr<ID3D11VideoContext> m_pVideoContext;
+  ComPtr<ID3D11VideoContext1> m_pVideoContext1;
   ComPtr<ID3D11VideoProcessor> m_pVideoProcessor;
   std::shared_ptr<CEnumeratorHD> m_enumerator;
+
+  static constexpr UINT MAX_PAST_VIEWS = 4;
+  static constexpr UINT MAX_FUTURE_VIEWS = 2;
+
+  // Each view keeps its resource alive for as long as the raw pointer is cached.
+  ID3D11Resource* m_cachedOutputTarget{nullptr};
+  ComPtr<ID3D11VideoProcessorOutputView> m_cachedOutputView;
+
+  // CDecoder limits the decoder array to 32 surfaces.
+  ID3D11Resource* m_cachedArrayResource{nullptr};
+  std::array<ComPtr<ID3D11VideoProcessorInputView>, 32> m_arrayViews;
+
+  struct TextureView
+  {
+    ID3D11Resource* resource{nullptr};
+    UINT arrayIdx{0};
+    ComPtr<ID3D11VideoProcessorInputView> view;
+  };
+  std::array<TextureView, 64> m_textureViews;
+  size_t m_nextTextureView{0};
 
   AVColorPrimaries m_color_primaries{AVCOL_PRI_UNSPECIFIED};
   AVColorTransferCharacteristic m_color_transfer{AVCOL_TRC_UNSPECIFIED};
