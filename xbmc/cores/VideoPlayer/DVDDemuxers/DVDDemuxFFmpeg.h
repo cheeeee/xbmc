@@ -158,7 +158,8 @@ protected:
   StreamHdrType DetermineHdrType(AVStream* pStream);
 
   CCriticalSection m_critSection;
-  std::map<int, CDemuxStream*> m_streams;
+  std::vector<CDemuxStream*> m_streams;
+  int m_nrOfStreams = 0;
   std::map<int, std::unique_ptr<CDemuxParserFFmpeg>> m_parsers;
 
   AVIOContext* m_ioContext;
