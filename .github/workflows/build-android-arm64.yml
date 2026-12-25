@@ -1,0 +1,291 @@
+name: Build Kodi Android ARM64 (Shield)
+
+on:
+  push:
+    branches:
+      - 'android-ci-*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk || true
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Android cross-build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint bison build-essential ca-certificates ccache \
+            cmake curl flex gawk gettext git gperf libcurl4-openssl-dev libssl-dev \
+            libtool lsb-release m4 make meson nasm ninja-build openjdk-21-jdk-headless patch \
+            pkg-config python3 python3-dev python3-pip python3-venv rsync texinfo \
+            unzip wget xz-utils yasm zip zlib1g-dev
+
+      - name: Prepare directories, keystore, and Android SDK/NDK r28c
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-21-openjdk-amd64
+          ANDROID_SDK_ROOT: /opt/android-sdk
+          ANDROID_HOME: /opt/android-sdk
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /cache/depends /cache/tarballs /cache/build /cache/ccache /cache/gradle /out /opt/android-sdk
+          sudo chown -R "$USER:$USER" /cache /out /opt/android-sdk
+
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            "$JAVA_HOME/bin/keytool" -genkey -keystore "$HOME/.android/debug.keystore" -v \
+              -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+              -keypass android -storepass android -keyalg RSA -keysize 2048 -validity 10000
+          fi
+
+          mkdir -p /opt/android-sdk/cmdline-tools
+          curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o /tmp/cmdline.zip
+          unzip -q /tmp/cmdline.zip -d /opt/android-sdk/cmdline-tools
+          mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest
+          rm -f /tmp/cmdline.zip
+
+          BIN="/opt/android-sdk/cmdline-tools/latest/bin"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          set +o pipefail
+          yes | "$BIN/sdkmanager" --sdk_root=/opt/android-sdk --licenses >/dev/null || true
+          PLAT=$("$BIN/sdkmanager" --sdk_root=/opt/android-sdk --list | grep -oE 'platforms;android-37(\.0)?' | head -n 1 || true)
+          BT=$("$BIN/sdkmanager" --sdk_root=/opt/android-sdk --list | grep -oE 'build-tools;37\.[0-9]+\.[0-9]+' | tail -n 1 || true)
+          echo "Installing: platform-tools ${PLAT:-platforms;android-37.0} ${BT:-build-tools;37.0.0} ndk;28.2.13676358"
+          yes | "$BIN/sdkmanager" --sdk_root=/opt/android-sdk \
+            "platform-tools" "${PLAT:-platforms;android-37.0}" "${BT:-build-tools;37.0.0}" "ndk;28.2.13676358"
+          set -o pipefail
+
+          test -x /opt/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++
+          df -h /
+
+      - name: Cache Kodi Android ARM64 depends
+        id: cache-depends
+        uses: actions/cache@v4
+        with:
+          path: /cache/depends
+          key: android-arm64-depends-v1-${{ hashFiles('tools/depends/Makefile*', 'tools/depends/configure.ac', 'tools/depends/target/**', 'tools/depends/native/**') }}
+          restore-keys: |
+            android-arm64-depends-v1-
+
+      - name: Cache ccache and Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            /cache/ccache
+            /cache/gradle
+          key: android-arm64-ccache-v1-${{ github.run_id }}
+          restore-keys: |
+            android-arm64-ccache-v1-
+
+      - name: Build Kodi tools/depends (aarch64-linux-android) if not cached
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-21-openjdk-amd64
+          ANDROID_SDK_ROOT: /opt/android-sdk
+          ANDROID_HOME: /opt/android-sdk
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          if [ ! -f /cache/depends/.depends_built ]; then
+            cd tools/depends
+            ./bootstrap
+            ./configure \
+              --with-tarballs=/cache/tarballs \
+              --host=aarch64-linux-android \
+              --with-sdk-path=/opt/android-sdk \
+              --prefix=/cache/depends \
+              --enable-debug=no
+            MAKEFLAGS="" make -C native/cmake .configured-x86_64-linux-native
+            make -C native/cmake -j"${JOBS}"
+            make -C native -j"${JOBS}" libtool
+            MAKEFLAGS="" make -C native/heimdal
+            make -j"${JOBS}"
+            touch /cache/depends/.depends_built
+            cd "$GITHUB_WORKSPACE"
+            rm -rf /cache/tarballs
+            git checkout -- tools/depends
+            git clean -fdx tools/depends
+          else
+            echo "Using cached /cache/depends"
+          fi
+          df -h /
+
+      - name: Configure and build base + patch APKs (org.xbmc.kodi.test)
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-21-openjdk-amd64
+          ANDROID_SDK_ROOT: /opt/android-sdk
+          ANDROID_HOME: /opt/android-sdk
+          CCACHE_DIR: /cache/ccache
+          CCACHE_MAXSIZE: 3G
+          CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime
+          GRADLE_USER_HOME: /cache/gradle
+          APP_PACKAGE: org.xbmc.kodi.test
+        run: |
+          set -euo pipefail
+          JOBS="$(nproc)"
+          export PATH="/cache/depends/x86_64-linux-gnu-native/bin:$JAVA_HOME/bin:$PATH"
+
+          TOOLCHAIN_FILE=/cache/depends/aarch64-linux-android-24-release/share/Toolchain.cmake
+          if ! grep -q "FMT_MODULE" "${TOOLCHAIN_FILE}"; then
+            echo 'set(CMAKE_CXX_SCAN_FOR_MODULES OFF CACHE BOOL "" FORCE)' >> "${TOOLCHAIN_FILE}"
+            echo 'set(FMT_MODULE OFF CACHE BOOL "" FORCE)' >> "${TOOLCHAIN_FILE}"
+          fi
+
+          # Ensure FindCrossguid always uses internal crossguid with GUID_ANDROID
+          rm -rf /cache/depends/aarch64-linux-android-24-release/lib/cmake/crossguid \
+                 /cache/depends/aarch64-linux-android-24-release/lib/pkgconfig/crossguid.pc
+
+          /cache/depends/x86_64-linux-gnu-native/bin/cmake \
+            -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
+            -DCMAKE_INSTALL_PREFIX=/cache/depends/aarch64-linux-android-24-release \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_INTERNAL_CROSSGUID=ON \
+            -DAPP_PACKAGE="${APP_PACKAGE}" \
+            -DENABLE_TESTING=OFF \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -S "$GITHUB_WORKSPACE" \
+            -B /cache/build
+
+          build_and_collect() {
+            local label="$1"
+            echo "=== [$(date +%H:%M:%S)] Building APK: ${label} ==="
+            rm -f "$GITHUB_WORKSPACE"/*app-*.apk /cache/build/*app-*.apk
+            find /cache/depends/aarch64-linux-android-24-release/lib/cmake/tinyxml2 \
+                 /cache/depends/aarch64-linux-android-24-release/lib/cmake/crossguid \
+                 -type f -exec touch -r /cache/build/build.ninja {} + 2>/dev/null || true
+            ninja -C /cache/build -j"${JOBS}" apk
+            local apk_path
+            apk_path=$(find "$GITHUB_WORKSPACE" /cache/build -maxdepth 2 -name '*app-*.apk' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)
+            test -f "$apk_path"
+            cp -v "$apk_path" "/out/kodi-${label}.apk"
+            ls -lh "/out/kodi-${label}.apk"
+          }
+
+          BASE_LABEL="base"
+          if [ -f .ci/base_label.txt ]; then
+            BASE_LABEL="$(tr -d ' \r\n' < .ci/base_label.txt)"
+          fi
+          build_and_collect "${BASE_LABEL}"
+
+          # Also export compiled Estuary XBT bundles for Shield inotify verification
+          if [ -d /cache/build/addons/skin.estuary/media ]; then
+            mkdir -p /out/skin-estuary-media
+            cp -v /cache/build/addons/skin.estuary/media/*.xbt /out/skin-estuary-media/ || true
+          fi
+
+          shopt -s nullglob
+          for patch_file in .ci/patches/*.patch; do
+            patch_name="$(basename "$patch_file" .patch)"
+            echo "=== Applying patch ${patch_name} ==="
+            git apply --check "$patch_file"
+            git apply "$patch_file"
+            build_and_collect "${patch_name}"
+            git apply -R "$patch_file"
+          done
+
+          ccache -s || true
+          ls -lh /out/
+
+      - name: Upload Android ARM64 APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: kodi-android-arm64-${{ github.ref_name }}
+          path: /out/**
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-guilib-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check if cross-platform guilib patch is present
+        id: check
+        run: |
+          shopt -s nullglob
+          MATCHES=(.ci/patches/*31281*.patch)
+          if [ "${#MATCHES[@]}" -gt 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "patch=${MATCHES[0]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Kodi Linux dependencies
+        if: steps.check.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake autopoint autotools-dev build-essential ccache cmake curl \
+            default-jre gawk gettext gperf meson nasm ninja-build pkg-config swig unzip zip \
+            libasound2-dev libass-dev libavahi-client-dev libavahi-common-dev \
+            libbluray-dev libbz2-dev libcdio-dev libcurl4-openssl-dev libdbus-1-dev \
+            libdrm-dev libdisplay-info-dev libegl1-mesa-dev libexiv2-dev libflac-dev libflatbuffers-dev \
+            libfmt-dev libfontconfig-dev libfreetype-dev libfribidi-dev libfstrcmp-dev \
+            libgbm-dev libgcrypt20-dev libgif-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libglu1-mesa-dev libgnutls28-dev libgpg-error-dev libgtest-dev libinput-dev \
+            libiso9660-dev libjpeg-dev liblcms2-dev liblzo2-dev libmicrohttpd-dev \
+            libnfs-dev libogg-dev libpcre2-dev libplist-dev libpng-dev libpulse-dev \
+            libsmbclient-dev libspdlog-dev libsqlite3-dev libssl-dev libtag1-dev \
+            libtiff-dev libtinyxml-dev libtinyxml2-dev libtool libudev-dev \
+            libunistring-dev libva-dev libvorbis-dev libxkbcommon-dev \
+            libxmu-dev libxrandr-dev libxt-dev libxslt1-dev nlohmann-json3-dev \
+            python3-dev python3-pil rapidjson-dev uuid-dev zlib1g-dev
+
+      - name: Apply PR #31281 patch, build kodi-test, and run guilib tests
+        if: steps.check.outputs.run == 'true'
+        run: |
+          git apply "${{ steps.check.outputs.patch }}"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCORE_PLATFORM_NAME=gbm \
+            -DAPP_RENDER_SYSTEM=gles \
+            -DENABLE_TESTING=ON \
+            -DENABLE_INTERNAL_FFMPEG=ON \
+            -DENABLE_INTERNAL_CROSSGUID=ON \
+            -DENABLE_INTERNAL_DAV1D=ON \
+            -DENABLE_INTERNAL_FLATBUFFERS=ON \
+            -DENABLE_INTERNAL_FMT=ON \
+            -DENABLE_INTERNAL_SPDLOG=ON \
+            -DENABLE_INTERNAL_TAGLIB=ON \
+            -DENABLE_INTERNAL_GTEST=ON \
+            -DENABLE_INTERNAL_NFS=ON \
+            -DENABLE_INTERNAL_SWIG=ON \
+            -DENABLE_INTERNAL_UDFREAD=ON \
+            -DENABLE_INTERNAL_LIBDISPLAYINFO=ON \
+            -DENABLE_OPTICAL=OFF \
+            -DENABLE_VAAPI=OFF \
+            -DENABLE_VDPAU=OFF \
+            -DENABLE_AIRTUNES=OFF \
+            -DENABLE_AVAHI=OFF \
+            -DENABLE_BLUETOOTH=OFF \
+            -DENABLE_CEC=OFF \
+            -DENABLE_LIRCCLIENT=OFF \
+            -DENABLE_MYSQLCLIENT=OFF \
+            -DENABLE_MARIADBCLIENT=OFF \
+            -DENABLE_UPNP=OFF
+          cmake --build build --target kodi-test -j"$(nproc)"
+          ./build/kodi-test --gtest_filter="*Texture*:*GUIImage*:*GUITexture*:*Skin*"

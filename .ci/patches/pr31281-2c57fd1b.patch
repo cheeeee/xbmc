@@ -1,0 +1,174 @@
+diff --git a/xbmc/guilib/TextureBundle.cpp b/xbmc/guilib/TextureBundle.cpp
+index 7e7417973a..806e7f0276 100644
+--- a/xbmc/guilib/TextureBundle.cpp
++++ b/xbmc/guilib/TextureBundle.cpp
+@@ -20,14 +20,14 @@ CTextureBundle::CTextureBundle(bool useXBT) : m_tbXBT{useXBT}, m_useXBT{useXBT}
+ {
+ }
+ 
+-bool CTextureBundle::HasFile(const std::string& Filename)
++bool CTextureBundle::HasFile(const std::string& normalizedName)
+ {
+   if (m_useXBT)
+   {
+-    return m_tbXBT.HasFile(Filename);
++    return m_tbXBT.HasFile(normalizedName);
+   }
+ 
+-  if (m_tbXBT.HasFile(Filename))
++  if (m_tbXBT.HasFile(normalizedName))
+   {
+     m_useXBT = true;
+     return true;
+diff --git a/xbmc/guilib/TextureBundle.h b/xbmc/guilib/TextureBundle.h
+index 8227949f9f..cd19f87bd6 100644
+--- a/xbmc/guilib/TextureBundle.h
++++ b/xbmc/guilib/TextureBundle.h
+@@ -25,7 +25,7 @@ public:
+   ~CTextureBundle() = default;
+ 
+   void SetThemeBundle(bool themeBundle);
+-  bool HasFile(const std::string& Filename);
++  bool HasFile(const std::string& normalizedName);
+   std::vector<std::string> GetTexturesFromPath(const std::string& path);
+   static std::string Normalize(std::string name);
+ 
+diff --git a/xbmc/guilib/TextureBundleXBT.cpp b/xbmc/guilib/TextureBundleXBT.cpp
+index 7310d65d97..fb37fb3393 100644
+--- a/xbmc/guilib/TextureBundleXBT.cpp
++++ b/xbmc/guilib/TextureBundleXBT.cpp
+@@ -60,6 +60,7 @@ CTextureBundleXBT::~CTextureBundleXBT(void)
+ 
+ void CTextureBundleXBT::CloseBundle()
+ {
++  m_failedPath.clear();
+   if (m_XBTFReader != nullptr && m_XBTFReader->IsOpen())
+   {
+     XFILE::CXbtManager::GetInstance().Release(CURL(m_path));
+@@ -90,11 +91,17 @@ bool CTextureBundleXBT::OpenBundle()
+     m_path = URIUtils::AddFileToFolder(CServiceBroker::GetWinSystem()->GetGfxContext().GetMediaDir(), "media", "Textures.xbt");
+   }
+ 
++  // A bundle that never opened isn't looked up again at the same path
++  if (m_XBTFReader == nullptr && m_path == m_failedPath)
++    return false;
++
++  const std::string path = m_path;
+   m_path = CSpecialProtocol::TranslatePathConvertCase(m_path);
+ 
+   // Load the texture file
+   if (!XFILE::CXbtManager::GetInstance().GetReader(CURL(m_path), m_XBTFReader))
+   {
++    m_failedPath = path;
+     return false;
+   }
+ 
+@@ -110,7 +117,7 @@ bool CTextureBundleXBT::OpenBundle()
+   return true;
+ }
+ 
+-bool CTextureBundleXBT::HasFile(const std::string& Filename)
++bool CTextureBundleXBT::HasFile(const std::string& normalizedName)
+ {
+   if ((m_XBTFReader == nullptr || !m_XBTFReader->IsOpen()) && !OpenBundle())
+     return false;
+@@ -122,8 +129,7 @@ bool CTextureBundleXBT::HasFile(const std::string& Filename)
+       return false;
+   }
+ 
+-  std::string name = Normalize(Filename);
+-  return m_XBTFReader->Exists(name);
++  return m_XBTFReader->Exists(normalizedName);
+ }
+ 
+ std::vector<std::string> CTextureBundleXBT::GetTexturesFromPath(const std::string& path)
+diff --git a/xbmc/guilib/TextureBundleXBT.h b/xbmc/guilib/TextureBundleXBT.h
+index 941b8cddb4..7c0e32e1ef 100644
+--- a/xbmc/guilib/TextureBundleXBT.h
++++ b/xbmc/guilib/TextureBundleXBT.h
+@@ -29,7 +29,7 @@ public:
+   ~CTextureBundleXBT();
+ 
+   void SetThemeBundle(bool themeBundle);
+-  bool HasFile(const std::string& Filename);
++  bool HasFile(const std::string& normalizedName);
+   std::vector<std::string> GetTexturesFromPath(const std::string& path);
+   static std::string Normalize(std::string name);
+ 
+@@ -71,6 +71,7 @@ private:
+ 
+   bool m_themeBundle;
+   std::string m_path;
++  std::string m_failedPath;
+   std::shared_ptr<CXBTFReader> m_XBTFReader;
+ };
+ 
+diff --git a/xbmc/guilib/TextureManager.cpp b/xbmc/guilib/TextureManager.cpp
+index dfe313c578..ba096a3b24 100644
+--- a/xbmc/guilib/TextureManager.cpp
++++ b/xbmc/guilib/TextureManager.cpp
+@@ -266,7 +266,6 @@ bool CGUITextureManager::HasTexture(const std::string &textureName, std::string
+     return false;
+ 
+   // Check our loaded and bundled textures - we store in bundles using \\.
+-  std::string bundledName = CTextureBundle::Normalize(textureName);
+   for (int i = 0; i < (int)m_vecTextures.size(); ++i)
+   {
+     CTextureMap *pMap = m_vecTextures[i];
+@@ -277,6 +276,7 @@ bool CGUITextureManager::HasTexture(const std::string &textureName, std::string
+     }
+   }
+ 
++  const std::string bundledName = CTextureBundle::Normalize(textureName);
+   for (int i = 0; i < 2; i++)
+   {
+     if (m_TexBundle[i].HasFile(bundledName))
+@@ -298,15 +298,10 @@ const CTextureArray& CGUITextureManager::Load(const std::string& strTextureName,
+   std::string strPath;
+   static CTextureArray emptyTexture;
+   int bundle = -1;
+-  int size = 0;
+ 
+   if (strTextureName.empty())
+     return emptyTexture;
+ 
+-  if (!HasTexture(strTextureName, &strPath, &bundle, &size))
+-    return emptyTexture;
+-
+-  if (size) // we found the texture
+   {
+     std::unique_lock lockTextures(m_section);
+     for (int i = 0; i < (int)m_vecTextures.size(); ++i)
+@@ -318,8 +313,9 @@ const CTextureArray& CGUITextureManager::Load(const std::string& strTextureName,
+         return pMap->GetTexture();
+       }
+     }
+-    // Whoops, not there.
+-    return emptyTexture;
++
++    if (!HasTexture(strTextureName, &strPath, &bundle))
++      return emptyTexture;
+   }
+ 
+   //Lock here, we will do stuff that could break rendering
+@@ -434,6 +430,12 @@ const CTextureArray& CGUITextureManager::Load(const std::string& strTextureName,
+ 
+     file.Close();
+ 
++    if (pMap->IsEmpty())
++    {
++      delete pMap;
++      return emptyTexture;
++    }
++
+     std::unique_lock lockTextures(m_section);
+     m_vecTextures.push_back(pMap);
+     return pMap->GetTexture();
+@@ -678,6 +680,7 @@ std::string CGUITextureManager::GetTexturePath(const std::string &textureName, b
+ std::vector<std::string> CGUITextureManager::GetBundledTexturesFromPath(
+     const std::string& texturePath)
+ {
++  std::unique_lock lock(m_section);
+   std::vector<std::string> items = m_TexBundle[0].GetTexturesFromPath(texturePath);
+   if (items.empty())
+     items = m_TexBundle[1].GetTexturesFromPath(texturePath);
